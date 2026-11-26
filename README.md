@@ -2,6 +2,25 @@ mGBA with Multiplayer
 ====
 mGBA 를 웹으로 포팅하고, 호스트가 참여자 수만큼 최대 4개의 에뮬레이터를 실행합니다. 참여자는 자신에게 해당하는 에뮬레이터의 화면과 소리를 공유받고 키 입력을 호스트에게 보냅니다. 호스트는 참여자로부터 수신한 키 입력을 해당하는 에뮬레이터에 입력합니다. 이렇게 하면 네트워크 지연에 의한 연결 끊김 현상을 제거할 수 있습니다. 참여자는 약간의 비디오 디코딩, 입력 지연을 겪을 수 있습니다.
 
+
+### 브라우저용 WASM 빌드
+
+Emscripten SDK 환경을 활성화하고 CMake를 설치한 뒤 저장소 루트에서 실행합니다. Emscripten 4.0.23과 CMake 3.31.8로 확인했습니다.
+
+```sh
+./build-wasm/make_compile.sh
+```
+
+빌드 결과는 `build-wasm/mgba.js`와 `build-wasm/mgba.wasm`입니다. 두 파일을 함께 배포합니다. 기본 로더는 샘플 페이지의 클래식 스크립트용입니다. 번들러에서 기본 ES 모듈 import가 필요하면 `MGBA_WASM_ES_MODULE=1`로 빌드합니다.
+
+형제 저장소 `mgba_landing`의 Vite 호스트 앱으로 배치하려면 ES 모듈 빌드를 사용합니다.
+
+```sh
+MGBA_WASM_ES_MODULE=1 MGBA_WASM_OUTPUT_DIR=../mgba_landing/src/lib/mgba ./build-wasm/make_compile.sh
+```
+
+샘플은 `build-wasm`에서 `npm ci`와 `node index.js`를 실행해 확인할 수 있습니다. 이 서버는 pthread 공유 메모리에 필요한 교차 출처 격리 헤더를 설정합니다.
+
 안내 및 법적 고지 (Disclaimer)
 ===
 본 서비스는 mGBA 에뮬레이터의 웹 포팅 버전으로, 어떠한 게임 파일(ROM)도 내장하거나 제공하지 않습니다.

@@ -1,29 +1,21 @@
-#!/bin/bash
-source "/opt/emsdk/emsdk_env.sh"
+#!/usr/bin/env bash
+set -euo pipefail
 
-emcc ../src/platform/wasm/wasm-main.c libmgba.a \
-    -I../include \
-    -I../src \
-    -I. \
-    -D_GNU_SOURCE \
-    -DENABLE_DIRECTORIES \
-    -DENABLE_VFS \
-    -DENABLE_VFS_FD \
-    -DM_CORE_GB \
-    -DM_CORE_GBA \
-    -pthread \
-    -s WASM=1 \
-    -s USE_PTHREADS=1 \
-    -s PTHREAD_POOL_SIZE=4 \
-    -s MODULARIZE=1 \
-    # ------ 아래 두줄은 샌드박스 빌드시 삭제합니다
-    -s EXPORT_ES6=1 \
-    -s USE_ES6_IMPORT_META=1 \
-    # ------
-    -s EXPORT_NAME='createMGBA' \
-    -s INITIAL_MEMORY=128MB \
-    -s ALLOW_MEMORY_GROWTH=1 \
-    -s EXPORTED_FUNCTIONS='["_mgba_init","_mgba_load_rom","_mgba_run_player","_mgba_post_frame","_mgba_get_video_buffer","_mgba_get_width","_mgba_get_height","_mgba_set_button","_mgba_free_buffer","_mgba_get_audio_samples","_mgba_get_audio_sample_rate","_mgba_set_volume","_malloc","_free"]' \
-    -s EXPORTED_RUNTIME_METHODS='["ccall","cwrap","HEAP8","HEAPU8","HEAP16","HEAP32","setValue","getValue"]' \
-    -O3 \
-    -o mgba.js
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source_dir="$(dirname -- "$script_dir")"
+build_dir="${1:-${MGBA_WASM_BUILD_DIR:-$script_dir/.cmake-wasm}}"
+output_dir="${MGBA_WASM_OUTPUT_DIR:-$script_dir}"
+mkdir -p -- "$output_dir"
+
+# Set MGBA_WASM_ES_MODULE=1 for bundlers using a default ES module import.
+emcc "$source_dir/src/platform/wasm/wasm-main.c" "$build_dir/libmgba.a" \
+    -I"$source_dir/include" -I"$source_dir/src" -I"$build_dir/include" \
+    -D_GNU_SOURCE -DENABLE_DIRECTORIES -DENABLE_VFS -DENABLE_VFS_FD \
+    -DM_CORE_GB -DM_CORE_GBA -DUSE_PTHREADS \
+    -pthread -sPTHREAD_POOL_SIZE=4 \
+    -sMODULARIZE=1 -sEXPORT_ES6="${MGBA_WASM_ES_MODULE:-0}" -sEXPORT_NAME=createMGBA \
+    -sINITIAL_MEMORY=128MB -sALLOW_MEMORY_GROWTH=1 \
+    -sEXPORTED_FUNCTIONS='["_malloc","_free"]' \
+    -sEXPORTED_RUNTIME_METHODS='["ccall","cwrap","HEAP8","HEAPU8","HEAP16","HEAP32","setValue","getValue"]' \
+    -O3 -o "$output_dir/mgba.js"
+chmod 644 "$output_dir/mgba.js" "$output_dir/mgba.wasm"

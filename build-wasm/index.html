@@ -126,7 +126,10 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
         // Audio state
         let audioContext = null;
         const AUDIO_CHANNELS = 2;
-        const AUDIO_BUFFER_SIZE = 1096;
+        const AUDIO_BUFFER_FRAMES = 4096;
+        const AUDIO_LEAD_SECONDS = 0.065;
+        const AUDIO_RESTART_SECONDS = 0.032;
+        const AUDIO_FADE_SECONDS = 0.005;
         let audioPtr = 0;
 
         function SaveGameSav(playerIndex) {
@@ -194,8 +197,6 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
 
             // 1. 메인 모듈 로드
             Module = await createMGBA();
-            status.innerText = 'WASM Loaded. Ready for ROMs.';
-            status.className = 'status-ready';
 
             emulator = {
                 init: Module.cwrap('mgba_init', 'number', []),
@@ -212,8 +213,11 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
                 freeBuffer: Module.cwrap('mgba_free_buffer', 'void', ['number']),
             };
 
-            emulator.init();
-            audioPtr = Module._malloc(AUDIO_BUFFER_SIZE * 2 * 2 * 4);
+            if (!emulator.init()) throw new Error('Unable to start emulator workers.');
+            audioPtr = Module._malloc(AUDIO_BUFFER_FRAMES * AUDIO_CHANNELS * Int16Array.BYTES_PER_ELEMENT);
+            if (!audioPtr) throw new Error('Unable to allocate the audio buffer.');
+            status.innerText = 'WASM Loaded. Ready for ROMs.';
+            status.className = 'status-ready';
 
             for (let i = 0; i < MAX_PLAYERS; i++) {
                 createPlayerUI(i);
@@ -226,18 +230,18 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
                     active: false,
                     audioNextTime: 0,
                     romName: 'game',
-                    audioBuffer: new Float32Array(AUDIO_BUFFER_SIZE * 8),
-                    audioBufferCount: 0
+                    audioSources: new Set()
                 };
             }
         }
 
-        init();
+        init().catch(error => {
+            document.getElementById('status').textContent = error.message;
+            console.error(error);
+        });
 
         async function handleRomUpload(e) {
             const file = e.target.files[0];
-            const index = parseInt(e.target.dataset.index);
-
             if (!file || !emulator) return;
 
             const romName = file.name.replace(/\.[^/.]+$/, "");
@@ -247,6 +251,11 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
                     latencyHint: "interactive",
                 });
             }
+
+            const resume = audioContext.resume();
+            const enableAudio = document.getElementById('resume-audio');
+            enableAudio.style.display = audioContext.state === 'running' ? 'none' : '';
+            resume.then(() => { enableAudio.style.display = 'none'; }).catch(console.error);
 
             const buffer = await file.arrayBuffer();
             const uint8Array = new Uint8Array(buffer);
@@ -264,13 +273,14 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
                     p.canvas.height = emulator.getHeight(i);
                     p.imageData = p.ctx.createImageData(p.canvas.width, p.canvas.height);
                     p.active = true;
-                    p.audioNextTime = audioContext.currentTime;
+                    resetAudio(p);
                 }
             }
 
             if (!window.loopStarted) {
                 window.loopStarted = true;
                 startLoop();
+                setInterval(pumpAudio, 8);
             }
         }
 
@@ -294,6 +304,7 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
             Module._free(ptr);
 
             if (success) {
+                resetAudio(p);
                 console.log(`Save data loaded for Player ${index + 1}`);
                 alert(`Save data loaded for Player ${index + 1}`);
             } else {
@@ -322,77 +333,6 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
                             }
                         }
 
-                        const emulatorSampleRate = emulator.getAudioSampleRate(i) || 32768;
-                        const dynamicFetchSize =
-                            emulatorSampleRate < 40000
-                                ? AUDIO_BUFFER_SIZE
-                                : AUDIO_BUFFER_SIZE * 2;
-                        let numSamples;
-
-                        let chunksProcessed = 0;
-
-                        // 에뮬레이터에서 현재 쌓인 모든 샘플을 긁어 모음
-                        while ((numSamples = emulator.getAudioSamples(i, audioPtr, dynamicFetchSize)) > 0) {
-                            chunksProcessed++;
-                            const audioData = new Int16Array(Module.HEAPU8.buffer, audioPtr, numSamples);
-
-                            if (p.audioBufferCount + numSamples <= p.audioBuffer.length) {
-                                for (let j = 0; j < numSamples; j++) {
-                                    p.audioBuffer[p.audioBufferCount++] = audioData[j] / 32768.0;
-                                }
-                            } else {
-                                // 버퍼 오버플로우 시 전량 초기화보다 앞부분을 비워주는 것이 부드러움
-                                console.warn("Audio buffer overflow, clearing...");
-                                p.audioBufferCount = 0;
-                            }
-                            if (chunksProcessed >= 1) break;
-                        }
-
-                        // 2. CHUNK_FRAMES를 512(약 15.6ms)로 낮추어 rAF(16.6ms) 주기마다 안정적으로 소모되도록 함
-                        const CHUNK_FRAMES = 1024;
-                        const SAMPLE_BATCH = CHUNK_FRAMES * AUDIO_CHANNELS; // 1024 샘플
-
-                        while (p.audioBufferCount >= SAMPLE_BATCH) {
-                            const audioBuffer = audioContext.createBuffer(
-                                AUDIO_CHANNELS,
-                                CHUNK_FRAMES,
-                                emulatorSampleRate,
-                            );
-                            const leftChannel = audioBuffer.getChannelData(0);
-                            const rightChannel = audioBuffer.getChannelData(1);
-
-                            // 인터리브드 데이터 분리
-                            for (let j = 0; j < CHUNK_FRAMES; j++) {
-                                leftChannel[j] = p.audioBuffer[j * 2];
-                                rightChannel[j] = p.audioBuffer[j * 2 + 1];
-                            }
-
-                            // 사용한 데이터만큼 버퍼 앞으로 당기기
-                            p.audioBuffer.copyWithin(0, SAMPLE_BATCH, p.audioBufferCount);
-                            p.audioBufferCount -= SAMPLE_BATCH;
-
-                            let source = audioContext.createBufferSource();
-                            source.buffer = audioBuffer;
-                            source.connect(audioContext.destination);
-
-                            const currentTime = audioContext.currentTime;
-
-                            // 3. 타임라인 동기화 보정 가속/감속 로직 개선
-                            // 너무 과거이거나 오차가 크면 현재 시간 기반으로 베이스라인을 재설정
-                            if (p.audioNextTime < currentTime || p.audioNextTime > currentTime + 0.2) {
-                                // 최소한의 버퍼 대기 시간(Look-ahead delay)을 약 40ms(0.04)로 설정하여 안정성 확보
-                                p.audioNextTime = currentTime + 0.04;
-                            }
-
-                            source.start(p.audioNextTime);
-
-                            p.audioNextTime += (CHUNK_FRAMES / emulatorSampleRate);
-
-                            source.onended = () => {
-                                source.disconnect();
-                                source = null;
-                            };
-                        }
                     }
                 }
                 requestAnimationFrame(render);
@@ -400,10 +340,69 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
             requestAnimationFrame(render);
         }
 
-        document.getElementById('resume-audio').addEventListener('click', () => {
+        function resetAudio(player) {
+            for (const source of player.audioSources) source.stop();
+            player.audioSources.clear();
+            player.audioNextTime = 0;
+        }
+
+        function pumpAudio() {
+            if (audioContext.state !== 'running') return;
+
+            const now = audioContext.currentTime;
+            for (const player of players) {
+                if (!player.active) continue;
+                const rate = emulator.getAudioSampleRate(player.index);
+                if (!rate) continue;
+
+                const restarting = player.audioNextTime <= now;
+                const start = restarting ? now + AUDIO_RESTART_SECONDS : player.audioNextTime;
+                const budget = Math.min(AUDIO_BUFFER_FRAMES, Math.floor((now + AUDIO_LEAD_SECONDS - start) * rate));
+                // GB and high-rate GBA audio can exceed the AudioBuffer rate supported by browsers.
+                const stride = rate > 96000 ? 2 : 1;
+                const limit = budget - budget % stride;
+                if (limit < stride) continue;
+
+                const count = emulator.getAudioSamples(player.index, audioPtr, limit * AUDIO_CHANNELS);
+                const frames = Math.floor(count / (AUDIO_CHANNELS * stride));
+                if (!frames) continue;
+
+                const pcm = new Int16Array(Module.HEAPU8.buffer, audioPtr, count);
+                const audio = audioContext.createBuffer(AUDIO_CHANNELS, frames, rate / stride);
+                for (let channel = 0; channel < AUDIO_CHANNELS; channel++) {
+                    const output = audio.getChannelData(channel);
+                    for (let i = 0; i < frames; i++) {
+                        const offset = i * stride * AUDIO_CHANNELS + channel;
+                        let sample = pcm[offset];
+                        if (stride === 2) sample = (sample + pcm[offset + AUDIO_CHANNELS]) * 0.5;
+                        output[i] = sample / 32768;
+                    }
+                }
+
+                const source = audioContext.createBufferSource();
+                source.buffer = audio;
+                const gain = audioContext.createGain();
+                source.connect(gain).connect(audioContext.destination);
+                if (restarting) {
+                    gain.gain.setValueAtTime(0, start);
+                    gain.gain.linearRampToValueAtTime(1, start + Math.min(AUDIO_FADE_SECONDS, audio.duration));
+                }
+                player.audioSources.add(source);
+                source.onended = () => {
+                    player.audioSources.delete(source);
+                    source.disconnect();
+                    gain.disconnect();
+                };
+                source.start(start);
+                player.audioNextTime = start + audio.duration;
+            }
+        }
+
+        document.getElementById('resume-audio').addEventListener('click', async (event) => {
+            const button = event.currentTarget;
             if (audioContext) {
-                audioContext.resume();
-                document.getElementById('resume-audio').style.display = 'none';
+                await audioContext.resume();
+                button.style.display = 'none';
             }
         });
 

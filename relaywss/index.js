@@ -56,6 +56,7 @@ wss.on("connection", (ws, req) => {
             return;
         }
 
+        if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
 
         switch (msg.type) {
             case "join":
@@ -81,7 +82,10 @@ wss.on("connection", (ws, req) => {
 function handleJoin(clientUuid, msg) {
     const roomId = msg.uuid;
 
-    if (!roomId) return;
+    if (typeof roomId !== "string" || !roomId) return;
+
+    const client = clients.get(clientUuid);
+    if (client.roomId !== roomId) leaveRoom(clientUuid, client);
 
     let room = rooms.get(roomId);
 
@@ -97,7 +101,7 @@ function handleJoin(clientUuid, msg) {
 
     room.clients.add(clientUuid);
 
-    const client = clients.get(clientUuid);
+    const alreadyJoined = client.roomId === roomId;
     client.roomId = roomId;
 
     // 본인에게만 joined 응답
@@ -110,7 +114,7 @@ function handleJoin(clientUuid, msg) {
     });
 
     // 참여자라면 방장에게도 메시지 발송
-    if (room.host != clientUuid) {
+    if (!alreadyJoined && room.host !== clientUuid) {
         const hostClient = clients.get(room.host);
         if (hostClient) {
             send(hostClient.ws, {
@@ -166,39 +170,35 @@ function handleDisconnect(clientUuid) {
     const client = clients.get(clientUuid);
     if (!client) return;
 
-    const { roomId } = client;
+    leaveRoom(clientUuid, client);
+    clients.delete(clientUuid);
+}
 
-    if (roomId) {
-        const room = rooms.get(roomId);
+function leaveRoom(clientUuid, client) {
+    const roomId = client.roomId;
+    client.roomId = null;
+    const room = rooms.get(roomId);
+    if (!room) return;
 
-        if (room) {
-            room.clients.delete(clientUuid);
-
-            // 방장인 경우 전체 종료
-            if (room.host === clientUuid) {
-                broadcast(room, {
-                    type: "roomClosed",
-                    message: "방장이 나가서 방이 종료되었습니다.",
-                });
-
-                rooms.delete(roomId);
-            } else {
-                const hostClient = clients.get(room.host);
-                if (hostClient) {
-                    send(hostClient.ws, {
-                        type: "clientDisconnected",
-                        uuid: clientUuid,
-                    });
-                }
-
-                if (room.clients.size === 0) {
-                    rooms.delete(roomId);
-                }
-            }
+    room.clients.delete(clientUuid);
+    if (room.host === clientUuid) {
+        for (const id of room.clients) {
+            clients.get(id).roomId = null;
+        }
+        broadcast(room, {
+            type: "roomClosed",
+            message: "방장이 나가서 방이 종료되었습니다.",
+        });
+        rooms.delete(roomId);
+    } else {
+        const hostClient = clients.get(room.host);
+        if (hostClient) {
+            send(hostClient.ws, {
+                type: "clientDisconnected",
+                uuid: clientUuid,
+            });
         }
     }
-
-    clients.delete(clientUuid);
 }
 
 function broadcast(room, data, excludeUuid = null) {

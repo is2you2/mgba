@@ -12,7 +12,12 @@
 
 #define DRIVER_ID 0x6B636F4C
 #define DRIVER_STATE_VERSION 1
+#ifdef __EMSCRIPTEN__
+// Give linked workers several opportunities per frame to publish audio and video.
+#define LOCKSTEP_INTERVAL 70224
+#else
 #define LOCKSTEP_INTERVAL 280896
+#endif
 #define UNLOCKED_INTERVAL 280896
 #define HARD_SYNC_INTERVAL 0x80000
 #define TARGET(P) (1 << (P))
@@ -203,7 +208,6 @@ static void GBASIOLockstepDriverReset(struct GBASIODriver* driver) {
 		player->driver = lockstep;
 		player->mode = driver->p->mode;
 		player->playerId = -1;
-		lockstep->cachedPlayerId = -1;
 
 		int i;
 		for (i = 0; i < MAX_LOCKSTEP_EVENTS - 1; ++i) {
@@ -546,7 +550,15 @@ static int GBASIOLockstepDriverConnectedDevices(struct GBASIODriver* driver) {
 
 static int GBASIOLockstepDriverDeviceId(struct GBASIODriver* driver) {
 	struct GBASIOLockstepDriver* lockstep = (struct GBASIOLockstepDriver*) driver;
-	return lockstep->cachedPlayerId;
+	struct GBASIOLockstepCoordinator* coordinator = lockstep->coordinator;
+	int playerId = 0;
+	MutexLock(&coordinator->mutex);
+	struct GBASIOLockstepPlayer* player = TableLookup(&coordinator->players, lockstep->lockstepId);
+	if (player && player->playerId >= 0) {
+		playerId = player->playerId;
+	}
+	MutexUnlock(&coordinator->mutex);
+	return playerId;
 }
 
 static uint16_t GBASIOLockstepDriverWriteSIOCNT(struct GBASIODriver* driver, uint16_t value) {
@@ -762,7 +774,6 @@ void _reconfigPlayers(struct GBASIOLockstepCoordinator* coordinator) {
 
 		if (player->playerId != 0) {
 			player->playerId = 0;
-			player->driver->cachedPlayerId = 0;
 			if (player->driver->user->playerIdChanged) {
 				player->driver->user->playerIdChanged(player->driver->user, player->playerId);
 			}
@@ -817,7 +828,6 @@ void _reconfigPlayers(struct GBASIOLockstepCoordinator* coordinator) {
 					coordinator->attachedPlayers[seen] = pid;
 					if (player->playerId != seen) {
 						player->playerId = seen;
-						player->driver->cachedPlayerId = seen;
 						if (player->driver->user->playerIdChanged) {
 							player->driver->user->playerIdChanged(player->driver->user, player->playerId);
 						}

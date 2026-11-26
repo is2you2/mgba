@@ -9,12 +9,12 @@ if(POLICY CMP0072)
 	set(OpenGL_GL_PREFERENCE LEGACY)
 endif()
 
-if(EMSCRIPTEN)
-	set(DISABLE_THREADING OFF CACHE BOOL "Disable multi-threading" FORCE)
-	set(USE_PTHREADS ON CACHE BOOL "Disable pthreads" FORCE)
-endif()
-
 project(mGBA)
+
+if(EMSCRIPTEN)
+	set(DISABLE_THREADING OFF)
+	set(USE_PTHREADS ON)
+endif()
 
 if(NOT DEFINED LIBMGBA_ONLY)
 	get_directory_property(LIBMGBA_ONLY EXCLUDE_FROM_ALL)

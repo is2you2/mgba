@@ -33,3 +33,4 @@ version.c
 *.ss0
 
 **/node_modules/
+/build-wasm/.cmake-wasm/
